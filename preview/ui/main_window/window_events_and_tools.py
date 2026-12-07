@@ -441,8 +441,27 @@ class WindowEventsAndToolsMixin:
     def _show_inspector(self):
         if not self.document:
             return
-        if not self.inspector_dialog:
-            self.inspector_dialog = InspectorDialog(self.document.metadata, self)
+        meta = dict(self.document.metadata or {})
+        active_path = (
+            self.document.page_file_path(self.canvas.current_page)
+            if hasattr(self.document, "page_file_path")
+            else self.document.file_path
+        )
+        if not self.document.is_pdf and active_path:
+            meta["title"] = os.path.basename(active_path)
+            ext = os.path.splitext(active_path)[1].lstrip(".").upper()
+            if ext:
+                meta["format"] = ext
+            if os.path.isfile(active_path):
+                try:
+                    meta["file_size"] = os.path.getsize(active_path)
+                except OSError:
+                    pass
+            w_pt, h_pt = self.document.get_page_size(self.canvas.current_page)
+            meta["dimensions"] = f"{int(w_pt)} × {int(h_pt)}"
+        if self.inspector_dialog:
+            self.inspector_dialog.close()
+        self.inspector_dialog = InspectorDialog(meta, self)
         self.inspector_dialog.show()
         self.inspector_dialog.raise_()
 

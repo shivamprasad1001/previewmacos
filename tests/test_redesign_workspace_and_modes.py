@@ -327,6 +327,61 @@ class TestRedesignWorkspaceAndModes(unittest.TestCase):
 
         win.close()
 
+    def test_08_folder_images_inspector_filename_and_save(self):
+        """Verifies that opening a folder of images shows the active image filename in the inspector and saves per-file."""
+        from PyQt6.QtWidgets import QLabel
+
+        with tempfile.TemporaryDirectory() as folder:
+            path_a = os.path.join(folder, "alpha.png")
+            path_b = os.path.join(folder, "beta.jpg")
+            Image.new("RGB", (120, 80), color=(255, 0, 0)).save(path_a)
+            Image.new("RGB", (160, 100), color=(0, 0, 255)).save(path_b)
+
+            win = MacMainWindow()
+            win.show()
+            win.open_folder(folder)
+            win.set_inspector_visible(True)
+            QTest.qWait(50)
+
+            def _inspector_file_text():
+                for lbl in win.inspector_panel.findChildren(QLabel):
+                    if "<b>File:</b>" in lbl.text():
+                        return lbl.text()
+                return ""
+
+            self.assertIn("alpha.png", _inspector_file_text())
+            self.assertEqual(os.path.basename(win.document.active_file_path), "alpha.png")
+
+            # Switch to second image in folder tab
+            win.next_page()
+            QTest.qWait(50)
+            self.assertIn("beta.jpg", _inspector_file_text())
+            self.assertEqual(os.path.basename(win.document.active_file_path), "beta.jpg")
+
+            # Edit second image (rotate) and save in-place -> beta.jpg updates, alpha.png stays untouched
+            win.document.rotate_page(1, 90)
+            self.assertTrue(win._save_file())
+            with Image.open(path_a) as img_a:
+                self.assertEqual(img_a.size, (120, 80))
+            with Image.open(path_b) as img_b:
+                self.assertEqual(img_b.size, (100, 160))
+
+            # Selected annotation on page 0 must not bake blue selection handles (#0a84ff) into saved file
+            sel_item = AnnotationItem(AnnotationType.RECTANGLE)
+            sel_item.rect = QRectF(20, 20, 40, 30)
+            sel_item.stroke_color = QColor(255, 0, 0)
+            sel_item.stroke_width = 3.0
+            sel_item.is_selected = True
+            win.canvas.annotations[0] = [sel_item]
+            self.assertTrue(win._save_file())
+            with Image.open(path_a) as img_a:
+                rgb = img_a.convert("RGB")
+                # Selection border/handles use #0a84ff (10, 132, 255) outside the red oval; ensure no blue pixels exist
+                has_selection_blue = any(b > 200 and r < 50 for (r, g, b) in rgb.getdata())
+                self.assertFalse(has_selection_blue)
+
+            win.close()
+
 
 if __name__ == "__main__":
     unittest.main()
