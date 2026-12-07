@@ -16,6 +16,7 @@ from PIL import Image
 from PyQt6.QtWidgets import QApplication
 from PyQt6.QtCore import QPointF, QRectF, QSize
 from PyQt6.QtGui import QColor, QResizeEvent
+from PyQt6.QtTest import QTest
 
 from preview.ui.main_window import MacMainWindow
 from preview.core.annotations import AnnotationItem, AnnotationType
@@ -282,6 +283,47 @@ class TestRedesignWorkspaceAndModes(unittest.TestCase):
         # Reset button restores original image
         insp.reset_btn.click()
         self.assertEqual(insp.sliders["exposure"].value(), 0)
+
+        win.close()
+
+    def test_07_responsive_sidebar_restore_on_resize(self):
+        """Verifies that resizing narrow (< 820px) and back wide (>= 820px) restores an auto-collapsed sidebar."""
+        win = MacMainWindow(initial_file=self.pdf_path)
+        win.show()
+        win.resize(1150, 780)
+        QTest.qWait(50)
+        self.assertTrue(win.sidebar.isVisible())
+        self.assertGreater(win.splitter.sizes()[0], 10)
+
+        # Resize narrow (< 820px) -> auto-collapses sidebar
+        win.resizeEvent(QResizeEvent(QSize(780, 700), QSize(1150, 780)))
+        QTest.qWait(180)
+        self.assertFalse(win.sidebar.isVisible())
+        self.assertTrue(getattr(win, "_sidebar_auto_collapsed", False))
+
+        # Resize back wide (>= 820px) -> restores sidebar
+        win.resizeEvent(QResizeEvent(QSize(1150, 780), QSize(780, 700)))
+        QTest.qWait(180)
+        self.assertTrue(win.sidebar.isVisible())
+        self.assertGreater(win.splitter.sizes()[0], 10)
+        self.assertFalse(getattr(win, "_sidebar_auto_collapsed", False))
+
+        # Rapid resize back and forth within animation duration keeps sidebar visible
+        win.resizeEvent(QResizeEvent(QSize(780, 700), QSize(1150, 780)))
+        win.resizeEvent(QResizeEvent(QSize(1150, 780), QSize(780, 700)))
+        QTest.qWait(180)
+        self.assertTrue(win.sidebar.isVisible())
+        self.assertGreater(win.splitter.sizes()[0], 10)
+
+        # Manually hidden sidebar stays hidden after resizing narrow and back wide
+        win.set_sidebar_visible(False)
+        QTest.qWait(180)
+        self.assertFalse(win.sidebar.isVisible())
+        win.resizeEvent(QResizeEvent(QSize(780, 700), QSize(1150, 780)))
+        QTest.qWait(50)
+        win.resizeEvent(QResizeEvent(QSize(1150, 780), QSize(780, 700)))
+        QTest.qWait(180)
+        self.assertFalse(win.sidebar.isVisible())
 
         win.close()
 
