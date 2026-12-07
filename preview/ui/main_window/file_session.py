@@ -443,17 +443,28 @@ class FileSessionMixin:
         """Saves document in-place, replacing the original file."""
         if not self.document:
             return True
-        if self.document.file_path:
+        if self.document.is_pdf:
+            if self.document.file_path:
+                try:
+                    self.document.save_with_annotations(self.document.file_path, self.canvas.annotations)
+                    self.set_modified(False)
+                    self._show_status("Document saved successfully.")
+                    return True
+                except Exception as e:
+                    QMessageBox.critical(self, "Save Error", f"Could not save document:\n{str(e)}")
+                    return False
+            return self._save_as_file()
+
+        if self.document.image_paths:
             try:
-                self.document.save_with_annotations(self.document.file_path, self.canvas.annotations)
+                self.document.save_images_in_place(self.canvas.annotations)
                 self.set_modified(False)
                 self._show_status("Document saved successfully.")
                 return True
             except Exception as e:
                 QMessageBox.critical(self, "Save Error", f"Could not save document:\n{str(e)}")
                 return False
-        else:
-            return self._save_as_file()
+        return self._save_as_file()
 
     def _save_as_file(self):
         return self._save_as_new_copy_direct()
@@ -463,7 +474,7 @@ class FileSessionMixin:
         if not self.document:
             return True
 
-        orig_path = self.document.file_path
+        orig_path = self.document.active_file_path or self.document.file_path
         if orig_path:
             dir_name = os.path.dirname(orig_path)
             base, ext = os.path.splitext(os.path.basename(orig_path))
@@ -480,9 +491,12 @@ class FileSessionMixin:
             return False
 
         try:
-            self.document.save_with_annotations(path, self.canvas.annotations)
-            self.document.file_path = os.path.abspath(path)
-            self.document.file_name = os.path.basename(path)
+            self.document.save_with_annotations(
+                path, self.canvas.annotations, page_idx=self.canvas.current_page
+            )
+            if self.document.is_pdf or len(getattr(self.document, "image_paths", [])) <= 1:
+                self.document.file_path = os.path.abspath(path)
+                self.document.file_name = os.path.basename(path)
             self._add_recent_file(path)
             self.set_modified(False)
             self._show_status(f"Saved new copy to {os.path.basename(path)}")

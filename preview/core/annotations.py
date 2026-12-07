@@ -72,7 +72,7 @@ class AnnotationItem:
         self.magnification: float = 2.0
         self.tail_point: QPointF = QPointF()
 
-    def draw(self, painter: QPainter, zoom: float = 1.0, page_pixmap: Optional[QPixmap] = None):
+    def draw(self, painter: QPainter, zoom: float = 1.0, page_pixmap: Optional[QPixmap] = None, show_selection: bool = True):
         """Draws the annotation item using current zoom transformation."""
         painter.save()
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
@@ -380,7 +380,7 @@ class AnnotationItem:
             painter.restore()
 
         # Draw selection border and handles if selected
-        if self.is_selected and self.item_type not in (AnnotationType.CROP_BOX, AnnotationType.CROP_OVAL, AnnotationType.CROP_LASSO):
+        if show_selection and self.is_selected and self.item_type not in (AnnotationType.CROP_BOX, AnnotationType.CROP_OVAL, AnnotationType.CROP_LASSO):
             doc_b = self.get_bounds()
             bounds = QRectF(doc_b.x() * zoom, doc_b.y() * zoom,
                             doc_b.width() * zoom, doc_b.height() * zoom)

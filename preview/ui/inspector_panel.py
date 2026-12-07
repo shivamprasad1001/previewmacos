@@ -378,7 +378,8 @@ class MacInspectorPanel(QWidget):
         c_lay.addWidget(lbl)
 
         # File Name
-        fname = os.path.basename(doc.file_path) if doc.file_path else "Untitled"
+        active_path = doc.page_file_path(self.current_page) if hasattr(doc, "page_file_path") else doc.file_path
+        fname = os.path.basename(active_path) if active_path else "Untitled"
         f_lbl = QLabel(f"<b>File:</b> {fname}")
         f_lbl.setWordWrap(True)
         c_lay.addWidget(f_lbl)
@@ -389,8 +390,13 @@ class MacInspectorPanel(QWidget):
         pg_lbl.setWordWrap(True)
         c_lay.addWidget(pg_lbl)
 
-        if meta.get("file_size"):
-            sz = meta["file_size"]
+        sz = meta.get("file_size")
+        if not doc.is_pdf and active_path and os.path.isfile(active_path):
+            try:
+                sz = os.path.getsize(active_path)
+            except OSError:
+                pass
+        if sz:
             sz_str = f"{sz / (1024*1024):.2f} MB" if sz > 1024*1024 else f"{sz / 1024:.1f} KB"
             sz_lbl = QLabel(f"<b>Size:</b> {sz_str}")
             sz_lbl.setWordWrap(True)
@@ -404,6 +410,10 @@ class MacInspectorPanel(QWidget):
         c_lay.addWidget(dims_lbl)
 
         fmt = meta.get("format") or ("PDF" if doc.is_pdf else "Image")
+        if not doc.is_pdf and active_path:
+            ext = os.path.splitext(active_path)[1].lstrip(".").upper()
+            if ext:
+                fmt = ext
         fmt_lbl = QLabel(f"<b>Kind:</b> {fmt} Document")
         fmt_lbl.setWordWrap(True)
         c_lay.addWidget(fmt_lbl)

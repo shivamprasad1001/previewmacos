@@ -177,7 +177,9 @@ class Document(QObject):
         self.page_count: int = 0
         self.current_page: int = 0
         self.rotations: Dict[int, int] = {}  # page_idx -> degree
-        self.is_dirty: bool = False
+        self._dirty_pages: set[int] = set()
+        self._is_dirty: bool = False
+        self.is_dirty = False
         self.metadata: Dict[str, Any] = {}
 
         # Multi-image list
@@ -199,6 +201,16 @@ class Document(QObject):
                 self.load_folder(initial_target)
             elif os.path.isfile(initial_target):
                 self.load_file(initial_target, password=password)
+
+    @property
+    def is_dirty(self) -> bool:
+        return self._is_dirty or bool(self._dirty_pages)
+
+    @is_dirty.setter
+    def is_dirty(self, value: bool):
+        self._is_dirty = value
+        if not value:
+            self._dirty_pages.clear()
 
     def load_file(self, file_path: str, password: Optional[str] = None) -> bool:
         """Loads a PDF, single image, or folder."""
@@ -275,6 +287,58 @@ class Document(QObject):
                 logging.getLogger(__name__).exception("Failed to close PDF document during reset")
             self._pdf_doc = None
         self._pil_image = None
+
+    def _mark_page_dirty(self, page_idx: int):
+        self.is_dirty = True
+        if not self.is_pdf and 0 <= page_idx < self.page_count:
+            self._dirty_pages.add(page_idx)
+
+    def page_file_path(self, page_idx: int) -> Optional[str]:
+        """Returns the on-disk source path for a page."""
+        if self.is_pdf:
+            return self.file_path
+        if 0 <= page_idx < len(self.image_paths):
+            return self.image_paths[page_idx]
+        return self.file_path
+
+    @property
+    def active_file_path(self) -> Optional[str]:
+        """Returns the source path for the currently displayed page."""
+        return self.page_file_path(self.current_page)
+
+    def _remap_dirty_pages_delete(self, deleted_idx: int):
+        remapped = set()
+        for idx in self._dirty_pages:
+            if idx < deleted_idx:
+                remapped.add(idx)
+            elif idx > deleted_idx:
+                remapped.add(idx - 1)
+        self._dirty_pages = remapped
+
+    def _remap_dirty_pages_insert(self, insert_at: int, count: int = 1):
+        self._dirty_pages = {
+            idx + count if idx >= insert_at else idx
+            for idx in self._dirty_pages
+        }
+
+    def _remap_dirty_pages_duplicate(self, duplicated_idx: int):
+        self._dirty_pages = {
+            idx + 1 if idx > duplicated_idx else idx
+            for idx in self._dirty_pages
+        }
+
+    def _remap_dirty_pages_move(self, from_idx: int, to_idx: int):
+        remapped = set()
+        for idx in self._dirty_pages:
+            if idx == from_idx:
+                remapped.add(to_idx)
+            elif from_idx < to_idx and from_idx < idx <= to_idx:
+                remapped.add(idx - 1)
+            elif to_idx < from_idx and to_idx <= idx < from_idx:
+                remapped.add(idx + 1)
+            else:
+                remapped.add(idx)
+        self._dirty_pages = remapped
 
     def _load_single_pdf(self, file_path: str, password: Optional[str] = None) -> bool:
         self._reset_state()
@@ -526,7 +590,7 @@ class Document(QObject):
         self.rotations[page_idx] = (current + degrees) % 360
         self._invalidate_thumbnail(page_idx)
         self._rendered_cache.remove_page(page_idx)
-        self.is_dirty = True
+        self._mark_page_dirty(page_idx)
         self.page_changed.emit(page_idx)
 
     def rotate_all(self, degrees: int = 90):
@@ -640,7 +704,7 @@ class Document(QObject):
             self._pil_image = new_pil_image
         self._invalidate_thumbnail(idx)
         self._rendered_cache.remove_page(idx)
-        self.is_dirty = True
+        self._mark_page_dirty(idx)
         self.metadata["width"] = new_pil_image.width
         self.metadata["height"] = new_pil_image.height
         self.metadata["dimensions"] = f"{new_pil_image.width} × {new_pil_image.height}"
@@ -676,6 +740,7 @@ class Document(QObject):
         self._thumbnail_cache.clear()
         self._rendered_cache.clear()
         self._image_cache.clear()
+        self._remap_dirty_pages_delete(page_idx)
         self.is_dirty = True
 
         if self.current_page >= self.page_count:
@@ -693,6 +758,7 @@ class Document(QObject):
         if not (0 <= page_idx < self.page_count):
             return False
 
+        baked_duplicate = False
         if self.is_pdf and self._pdf_doc:
             try:
                 temp = pymupdf.open('pdf', self._pdf_doc.tobytes())
@@ -702,7 +768,19 @@ class Document(QObject):
                 return False
         else:
             if 0 <= page_idx < len(self.image_paths):
-                self.image_paths.insert(page_idx + 1, self.image_paths[page_idx])
+                try:
+                    from PIL.ImageQt import ImageQt
+                    source_pix = self.render_page(page_idx, zoom=1.0)
+                    duplicate_img = ImageQt.imageFromQPixmap(source_pix)
+                    if duplicate_img is None:
+                        raise ValueError("Could not rasterize duplicated page")
+                    tf = tempfile.NamedTemporaryFile(suffix=".png", delete=False)
+                    tf.close()
+                    duplicate_img.save(tf.name, "PNG")
+                    self.image_paths.insert(page_idx + 1, tf.name)
+                    baked_duplicate = True
+                except Exception:
+                    self.image_paths.insert(page_idx + 1, self.image_paths[page_idx])
                 self.page_count = len(self.image_paths)
             else:
                 return False
@@ -714,13 +792,16 @@ class Document(QObject):
                 new_rotations[idx] = deg
             else:
                 new_rotations[idx + 1] = deg
-        if page_idx in self.rotations:
+        if page_idx in self.rotations and not baked_duplicate:
             new_rotations[page_idx + 1] = self.rotations[page_idx]
         self.rotations = new_rotations
 
         self._thumbnail_cache.clear()
         self._rendered_cache.clear()
         self._image_cache.clear()
+        self._remap_dirty_pages_duplicate(page_idx)
+        if not baked_duplicate and page_idx in self._dirty_pages:
+            self._dirty_pages.add(page_idx + 1)
         self.is_dirty = True
 
         self.document_changed.emit()
@@ -765,6 +846,7 @@ class Document(QObject):
         self._thumbnail_cache.clear()
         self._rendered_cache.clear()
         self._image_cache.clear()
+        self._remap_dirty_pages_insert(insert_at)
         self.is_dirty = True
 
         self.document_changed.emit()
@@ -978,6 +1060,7 @@ class Document(QObject):
         self._rendered_cache.clear()
         self._image_cache.clear()
         self.rotations.clear()
+        self._remap_dirty_pages_move(from_idx, to_idx)
         self.is_dirty = True
         self.current_page = to_idx
         self.document_changed.emit()
@@ -1008,7 +1091,7 @@ class Document(QObject):
             self._pil_image = flipped
         self._invalidate_thumbnail(page_idx)
         self._rendered_cache.remove_page(page_idx)
-        self.is_dirty = True
+        self._mark_page_dirty(page_idx)
         self.document_changed.emit()
         self.page_changed.emit(page_idx)
         return True
@@ -1029,7 +1112,7 @@ class Document(QObject):
             self._pil_image = flipped
         self._invalidate_thumbnail(page_idx)
         self._rendered_cache.remove_page(page_idx)
-        self.is_dirty = True
+        self._mark_page_dirty(page_idx)
         self.document_changed.emit()
         self.page_changed.emit(page_idx)
         return True
@@ -1060,7 +1143,7 @@ class Document(QObject):
             self._pil_image = cropped
         self._invalidate_thumbnail(page_idx)
         self._rendered_cache.remove_page(page_idx)
-        self.is_dirty = True
+        self._mark_page_dirty(page_idx)
         self.metadata["width"] = cropped.width
         self.metadata["height"] = cropped.height
         self.metadata["dimensions"] = f"{cropped.width} × {cropped.height}"
@@ -1090,7 +1173,7 @@ class Document(QObject):
             self._pil_image = resized
         self._invalidate_thumbnail(page_idx)
         self._rendered_cache.remove_page(page_idx)
-        self.is_dirty = True
+        self._mark_page_dirty(page_idx)
         self.metadata["width"] = new_width
         self.metadata["height"] = new_height
         self.metadata["dimensions"] = f"{new_width} × {new_height}"
@@ -1157,6 +1240,7 @@ class Document(QObject):
             self._thumbnail_cache.clear()
             self._rendered_cache.clear()
             self._image_cache.clear()
+            self._remap_dirty_pages_insert(insert_at)
             self.is_dirty = True
             self.current_page = insert_at
             self.document_changed.emit()
@@ -1175,12 +1259,14 @@ class Document(QObject):
             after_page_idx = self.page_count - 1
 
         insert_pos = after_page_idx + 1
+        inserted_count = 0
 
         if self.is_pdf and self._pdf_doc:
             ext = os.path.splitext(file_path)[1].lower()
             try:
                 if ext == ".pdf":
                     src_pdf = pymupdf.open(file_path)
+                    inserted_count = len(src_pdf)
                     self._pdf_doc.insert_pdf(src_pdf, start_at=insert_pos)
                     src_pdf.close()
                 elif ext in SUPPORTED_IMAGE_EXTS:
@@ -1188,6 +1274,7 @@ class Document(QObject):
                     w, h = float(img.width), float(img.height)
                     page = self._pdf_doc.new_page(pno=insert_pos, width=w, height=h)
                     page.insert_image(page.rect, filename=file_path)
+                    inserted_count = 1
                 else:
                     return False
                 self.page_count = len(self._pdf_doc)
@@ -1198,8 +1285,10 @@ class Document(QObject):
             if ext in SUPPORTED_IMAGE_EXTS:
                 self.image_paths.insert(insert_pos, os.path.abspath(file_path))
                 self.page_count = len(self.image_paths)
+                inserted_count = 1
             elif ext == ".pdf":
                 src_pdf = pymupdf.open(file_path)
+                inserted_count = len(src_pdf)
                 for pno in range(len(src_pdf)):
                     p = src_pdf[pno]
                     pix = p.get_pixmap(dpi=150)
@@ -1214,6 +1303,7 @@ class Document(QObject):
 
         self._thumbnail_cache.clear()
         self._rendered_cache.clear()
+        self._remap_dirty_pages_insert(insert_pos, inserted_count)
         self.is_dirty = True
         self.document_changed.emit()
         return True
@@ -1271,12 +1361,113 @@ class Document(QObject):
         self.document_changed.emit()
         return True
 
+    def _render_page_pixmap_for_save(self, page_idx: int, zoom: float = 1.0) -> QPixmap:
+        """Returns an unshared copy of the rendered page so annotations do not mutate the render cache."""
+        page_pix = self.render_page(page_idx, zoom=zoom)
+        if page_pix.isNull():
+            return QPixmap()
+        return QPixmap.fromImage(page_pix.toImage().copy())
+
+    def _render_page_to_pil(self, page_idx: int, annotations: Optional[List[Any]] = None):
+        """Renders a page with its pending annotations to a PIL image at 1:1 scale."""
+        if not (0 <= page_idx < self.page_count):
+            return None
+        page_pix = self._render_page_pixmap_for_save(page_idx)
+        if page_pix.isNull():
+            return None
+        if annotations:
+            painter = QPainter(page_pix)
+            try:
+                for item in annotations:
+                    item.draw(painter, zoom=1.0, show_selection=False)
+            finally:
+                painter.end()
+        from PIL import ImageQt
+        return ImageQt.fromqpixmap(page_pix)
+
+    @staticmethod
+    def _save_pil_image(pil_img, output_path: str, quality: int = 95, dpi=None) -> None:
+        """Saves a PIL image using the destination extension with explicit encoder options."""
+        abs_out = os.path.abspath(output_path)
+        ext = os.path.splitext(abs_out)[1].lower()
+        format_name = Image.registered_extensions().get(ext)
+        if format_name is None:
+            raise ValueError(f"Unsupported image extension: {ext or '(none)'}")
+
+        img = pil_img
+        save_kwargs = {}
+        if format_name == "JPEG":
+            if img.mode not in ("RGB", "L"):
+                img = img.convert("RGB")
+            save_kwargs.update({"quality": quality, "optimize": True})
+            if dpi:
+                save_kwargs["dpi"] = dpi
+        elif format_name == "WEBP":
+            save_kwargs["quality"] = quality
+        elif format_name == "PNG" and dpi:
+            save_kwargs["dpi"] = dpi
+        elif format_name == "TIFF" and dpi:
+            save_kwargs["dpi"] = dpi
+        elif format_name == "GIF" and img.mode != "P":
+            img = img.convert("P", palette=Image.Palette.ADAPTIVE)
+
+        dir_name = os.path.dirname(abs_out) or "."
+        fd, tmp_path = tempfile.mkstemp(suffix=ext, dir=dir_name)
+        os.close(fd)
+        try:
+            img.save(tmp_path, format=format_name, **save_kwargs)
+            os.replace(tmp_path, abs_out)
+        except Exception:
+            try:
+                os.remove(tmp_path)
+            except OSError:
+                pass
+            raise
+
+    def save_images_in_place(self, annotations_map: Dict[int, List[Any]], quality: int = 95) -> bool:
+        """Saves modified image pages back to their own source files."""
+        if self.is_pdf or not self.image_paths:
+            if not self.file_path:
+                return False
+            return self.save_with_annotations(self.file_path, annotations_map)
+
+        pages_to_save = set(self._dirty_pages)
+        pages_to_save.update(
+            idx for idx, items in annotations_map.items()
+            if items and 0 <= idx < self.page_count
+        )
+
+        for idx in sorted(pages_to_save):
+            output_path = self.page_file_path(idx)
+            if not output_path:
+                continue
+            pil_img = self._render_page_to_pil(idx, annotations_map.get(idx))
+            if pil_img is None:
+                return False
+            source_img = self._get_pil_for_page(idx)
+            dpi = source_img.info.get("dpi") if source_img is not None else None
+            self._save_pil_image(pil_img, output_path, quality=quality, dpi=dpi)
+            self._dirty_pages.discard(idx)
+            if idx == self.current_page:
+                try:
+                    self.metadata["file_size"] = os.path.getsize(output_path)
+                except OSError:
+                    pass
+                self.metadata["width"] = pil_img.width
+                self.metadata["height"] = pil_img.height
+                self.metadata["dimensions"] = f"{pil_img.width} × {pil_img.height}"
+
+        self.is_dirty = False
+        self.document_changed.emit()
+        return True
+
     def save_with_annotations(
         self,
         output_path: str,
         annotations_map: Dict[int, List[Any]],
         user_pw: Optional[str] = None,
-        owner_pw: Optional[str] = None
+        owner_pw: Optional[str] = None,
+        page_idx: Optional[int] = None,
     ) -> bool:
         """
         Saves document to output_path while baking user annotations (pen, highlighter,
@@ -1386,7 +1577,7 @@ class Document(QObject):
                                 offset_item.magnification = getattr(item, "magnification", 2.0)
                                 offset_item.stroke_color = getattr(item, "stroke_color", QColor("#007aff"))
                                 offset_item.stroke_width = getattr(item, "stroke_width", 2.5)
-                                offset_item.draw(p, zoom=scale, page_pixmap=sub_pix)
+                                offset_item.draw(p, zoom=scale, page_pixmap=sub_pix, show_selection=False)
                                 p.end()
                                 buf = QBuffer()
                                 buf.open(QIODevice.OpenModeFlag.WriteOnly)
@@ -1405,7 +1596,7 @@ class Document(QObject):
                                 p.setRenderHint(QPainter.RenderHint.Antialiasing)
                                 p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
                                 p.translate(-bounds.left() * scale, -bounds.top() * scale)
-                                item.draw(p, zoom=scale)
+                                item.draw(p, zoom=scale, show_selection=False)
                                 p.end()
                                 buf = QBuffer()
                                 buf.open(QIODevice.OpenModeFlag.WriteOnly)
@@ -1465,11 +1656,11 @@ class Document(QObject):
             if ext == ".pdf":
                 master = pymupdf.open()
                 for idx in range(self.page_count):
-                    page_pix = self.render_page(idx, zoom=2.0)
+                    page_pix = self._render_page_pixmap_for_save(idx, zoom=2.0)
                     annot_painter = QPainter(page_pix)
                     if idx in annotations_map:
                         for item in annotations_map[idx]:
-                            item.draw(annot_painter, zoom=2.0)
+                            item.draw(annot_painter, zoom=2.0, show_selection=False)
                     annot_painter.end()
 
                     buf = QBuffer()
@@ -1482,17 +1673,36 @@ class Document(QObject):
                     buf.close()
                 master.save(abs_out)
                 master.close()
-            else:
-                idx = self.current_page
-                page_pix = self.render_page(idx, zoom=1.0)
-                annot_painter = QPainter(page_pix)
-                if idx in annotations_map:
-                    for item in annotations_map[idx]:
-                        item.draw(annot_painter, zoom=1.0)
-                annot_painter.end()
-                page_pix.save(abs_out)
+                self._thumbnail_cache.clear()
+                self._rendered_cache.clear()
+                self.document_changed.emit()
+                return True
 
-            self.is_dirty = False
+            idx = page_idx if page_idx is not None else self.current_page
+            pil_img = self._render_page_to_pil(idx, annotations_map.get(idx))
+            if pil_img is None:
+                return False
+            source_img = self._get_pil_for_page(idx)
+            dpi = source_img.info.get("dpi") if source_img is not None else None
+            self._save_pil_image(pil_img, abs_out, quality=95, dpi=dpi)
+
+            source_path = self.page_file_path(idx)
+            if source_path and os.path.abspath(source_path) != abs_out and 0 <= idx < len(self.image_paths):
+                self.image_paths[idx] = abs_out
+                if len(self.image_paths) == 1:
+                    self.file_path = abs_out
+                    self.file_name = os.path.basename(abs_out)
+            self._dirty_pages.discard(idx)
+            if idx == self.current_page:
+                try:
+                    self.metadata["file_size"] = os.path.getsize(abs_out)
+                except OSError:
+                    pass
+                self.metadata["width"] = pil_img.width
+                self.metadata["height"] = pil_img.height
+                self.metadata["dimensions"] = f"{pil_img.width} × {pil_img.height}"
+
+            self.is_dirty = bool(self._dirty_pages)
             self._thumbnail_cache.clear()
             self._rendered_cache.clear()
             self.document_changed.emit()
