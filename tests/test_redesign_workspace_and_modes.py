@@ -412,6 +412,30 @@ class TestRedesignWorkspaceAndModes(unittest.TestCase):
 
         win.close()
 
+    def test_10_rotate_and_save_jpg_preserves_quality_and_size(self):
+        """Verifies rotating and saving a JPEG does not drop quality/size via Qt's default q=75 (#23)."""
+        from preview.core.document import Document
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            jpg_path = os.path.join(tmpdir, "photo.jpg")
+            img = Image.new("RGB", (600, 400))
+            pixels = img.load()
+            for x in range(600):
+                for y in range(400):
+                    pixels[x, y] = ((x * 7) % 256, (y * 11) % 256, ((x + y) * 5) % 256)
+            img.save(jpg_path, format="JPEG", quality=95, subsampling=0, optimize=True)
+            orig_size = os.path.getsize(jpg_path)
+
+            doc = Document(jpg_path)
+            doc.rotate_page(0, 90)
+            self.assertTrue(doc.save_with_annotations(jpg_path, {}))
+
+            new_size = os.path.getsize(jpg_path)
+            with Image.open(jpg_path) as saved:
+                self.assertEqual(saved.size, (400, 600))
+            # Before fix, QPixmap.save() used q=75 (~20-35% of orig_size); with q=95 subsampling=0 it stays close to orig_size
+            self.assertGreaterEqual(new_size, int(orig_size * 0.85))
+
 
 if __name__ == "__main__":
     unittest.main()
