@@ -184,47 +184,79 @@ class WorkspaceModesMixin:
         self.sidebar.reload_thumbnails()
         self.canvas.update()
 
-    def _toggle_sidebar(self):
-        if hasattr(self, "_sidebar_anim") and self._sidebar_anim and self._sidebar_anim.state() == QVariantAnimation.State.Running:
+    def _is_sidebar_anim_running(self) -> bool:
+        return (
+            hasattr(self, "_sidebar_anim")
+            and self._sidebar_anim is not None
+            and self._sidebar_anim.state() == QVariantAnimation.State.Running
+        )
+
+    def _toggle_sidebar(self, _checked: bool = False, *, _auto: bool = False):
+        if not _auto:
+            self._sidebar_auto_collapsed = False
+
+        anim_running = self._is_sidebar_anim_running()
+        sizes = self.splitter.sizes()
+        is_open = (
+            getattr(self, "_sidebar_target_visible", self.sidebar.isVisible() and sizes[0] > 10)
+            if anim_running
+            else (self.sidebar.isVisible() and sizes[0] > 10)
+        )
+        if anim_running:
             self._sidebar_anim.stop()
 
-        is_open = self.sidebar.isVisible() and self.splitter.sizes()[0] > 10
-        total_w = sum(self.splitter.sizes())
+        sizes = self.splitter.sizes()
+        total_w = sum(sizes)
+        insp_w = sizes[2] if len(sizes) >= 3 else 0
+        avail_w = max(0, total_w - insp_w)
 
         self._sidebar_anim = QVariantAnimation(self)
         self._sidebar_anim.setDuration(120)
         self._sidebar_anim.setEasingCurve(QEasingCurve.Type.InOutQuad)
 
+        def _apply_sidebar_width(w: float):
+            sb_w = int(w)
+            canvas_w = max(0, avail_w - sb_w)
+            if len(sizes) >= 3:
+                self.splitter.setSizes([sb_w, canvas_w, insp_w])
+            else:
+                self.splitter.setSizes([sb_w, canvas_w])
+
         if is_open:
-            self._last_sidebar_width = max(160, self.splitter.sizes()[0])
-            self._sidebar_anim.setStartValue(self.splitter.sizes()[0])
+            self._sidebar_target_visible = False
+            self._last_sidebar_width = max(160, sizes[0])
+            self._sidebar_anim.setStartValue(sizes[0])
             self._sidebar_anim.setEndValue(0)
-            def on_tick(w):
-                self.splitter.setSizes([int(w), total_w - int(w)])
-            self._sidebar_anim.valueChanged.connect(on_tick)
+            self._sidebar_anim.valueChanged.connect(_apply_sidebar_width)
             def on_done():
                 self.sidebar.setVisible(False)
                 self.canvas.zoom_to_fit()
             self._sidebar_anim.finished.connect(on_done)
         else:
+            self._sidebar_target_visible = True
             self.sidebar.setVisible(True)
             target_w = getattr(self, "_last_sidebar_width", 240)
-            self._sidebar_anim.setStartValue(0)
+            self._sidebar_anim.setStartValue(sizes[0])
             self._sidebar_anim.setEndValue(target_w)
-            def on_tick(w):
-                self.splitter.setSizes([int(w), total_w - int(w)])
-            self._sidebar_anim.valueChanged.connect(on_tick)
+            self._sidebar_anim.valueChanged.connect(_apply_sidebar_width)
             self._sidebar_anim.finished.connect(self.canvas.zoom_to_fit)
 
         self._sidebar_anim.start()
 
-    def set_sidebar_visible(self, visible: bool):
+    def set_sidebar_visible(self, visible: bool, *, _auto: bool = False):
         """Sets sidebar visibility with smooth transition."""
         if not hasattr(self, "sidebar") or not hasattr(self, "splitter"):
             return
-        is_open = self.sidebar.isVisible() and self.splitter.sizes()[0] > 10
+        if not _auto:
+            self._sidebar_auto_collapsed = False
+        anim_running = self._is_sidebar_anim_running()
+        is_open = (
+            getattr(self, "_sidebar_target_visible", self.sidebar.isVisible() and self.splitter.sizes()[0] > 10)
+            if anim_running
+            else (self.sidebar.isVisible() and self.splitter.sizes()[0] > 10)
+        )
         if is_open != visible:
-            self._toggle_sidebar()
+            self._toggle_sidebar(_auto=_auto)
 
     def set_workspace_mode(self, mode: str):
         """Switches workspace between View, Edit, and Organize modes."""

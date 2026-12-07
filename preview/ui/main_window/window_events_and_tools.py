@@ -678,8 +678,14 @@ class WindowEventsAndToolsMixin:
 
         self._apply_responsive_toolbar(w)
 
-        if w < 820 and hasattr(self, "sidebar") and self.sidebar.isVisible():
-            self.set_sidebar_visible(False)
+        if hasattr(self, "sidebar") and hasattr(self, "splitter"):
+            if w < 820:
+                if self.sidebar.isVisible() and not getattr(self, "_sidebar_auto_collapsed", False):
+                    self._sidebar_auto_collapsed = True
+                    self.set_sidebar_visible(False, _auto=True)
+            elif getattr(self, "_sidebar_auto_collapsed", False):
+                self._sidebar_auto_collapsed = False
+                self.set_sidebar_visible(True, _auto=True)
 
     def dragEnterEvent(self, event: QDragEnterEvent):
         if event.mimeData().hasUrls():
