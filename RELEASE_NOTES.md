@@ -1,67 +1,37 @@
-# Preview macOS v1.7.3 Release Notes
+# Preview macOS v1.7.4 Release Notes
 
-Welcome to **Preview macOS v1.7.3**! This release fixes the Linux auto-updater (it now installs the downloaded `.deb` instead of opening the Cosmic Store), verifies every update against a published SHA-256 checksum before installing, fixes Windows window rendering, and polishes the sidebar, toolbar and full screen exit controls. Under the hood, the project now has a much stronger test and CI setup, plus rotating log files for easier bug reports.
-
----
-
-### 🛠️ Fixes and Improvements in v1.7.3
-
-#### 🔄 Linux Auto-Updater Fix (Issue #20)
-* **Installs the update instead of opening a store:** On Linux, **Check for Updates** downloads the `.deb` and installs it through Polkit (`pkexec`) with `apt-get`, so it no longer hands the file to `xdg-open` (which opened the Cosmic Store on Pop!_OS).
-* **App stays open until you authorize:** Preview no longer quits before the authorization prompt appears.
-* **Clear fallbacks:** If `pkexec` is unavailable, Preview tries a dedicated local `.deb` installer (`gdebi-gtk`, `eddy` or `qapt-deb-installer`). If everything fails, you see the exact `sudo apt install -y <file>` command to run manually.
-* **Clean environment for the installer:** PyInstaller library overrides are removed before calling system tools, avoiding library conflicts during install.
-
-#### 🔐 Verified Updates
-* **SHA-256 verification:** Every downloaded installer is checked against `SHA256SUMS.txt` from the same GitHub release. If the checksum is missing or does not match, the download is deleted and an error is shown. Nothing is installed.
-* **Download allowlist:** Updates may only come from `https://github.com/shivamprasad1001/previewmacos/` and GitHub's release asset hosts. Every redirect hop is validated.
-* **Note:** The checksum protects against corrupted or tampered downloads. It is not a cryptographic signature of the release itself.
-
-#### 🪟 Windows
-* **Window rendering fix:** Disabled the translucent layered window shadow on Windows, which could cause the app window to render empty or transparent.
-* **SmartScreen reminder:** The installer is still not code-signed. If SmartScreen appears, click "More info" then "Run anyway", and verify the file against `SHA256SUMS.txt` on the release page. Code signing is planned.
-
-#### 🗂️ Sidebar, Toolbar and Full Screen
-* **Sidebar header:** Fixed clipping of the **Thumbnails / Contact Sheet** switch and a layout race when entering Organize mode.
-* **Thumbnail cards:** Cards and their hover/selection bounds now match each page's aspect ratio, so wide or tall pages no longer have large empty padding.
-* **Light Mode:** Fixed the sidebar scrollbar track color.
-* **Toolbar:** Fixed the mode pill overflowing vertically, long titles now truncate properly, and spacing is more compact on narrow windows.
-* **Full Screen / Slideshow:** The floating exit control now renders correctly on Light Mode canvases, shows an **Exit** label with an icon, and uses the right tooltip (`Exit Full Screen (Esc)` or `Exit Slideshow (Esc)`).
-
-#### 🐛 Bug Fixes
-* Fixed a crash in **Zoom to Fit** when two-page (two-up) view is active.
-* Fixed several undefined-name errors and silent error handling found by the new lint checks.
-
-#### 🧰 Diagnostics
-* **Log files:** Preview now writes a rotating log file and records uncaught errors, which makes bug reports much easier.
-  * Linux: `~/.local/state/previewmacos/logs/preview.log`
-  * Windows: `%LOCALAPPDATA%\previewmacos\Logs\preview.log`
-
-#### 🐧 Packaging
-* The desktop entry (`preview.desktop`) no longer contains a developer-specific path. It now launches `preview-app` and uses the `preview-macos` icon name.
-* Help content is found correctly when launched from any working directory and from the packaged build.
-
-#### 🧪 Quality and Project Maintenance
-* All tests moved to `tests/` and run in CI on Python 3.10, 3.11 and 3.12 with `ruff` linting.
-* Added tests for update verification, redirect validation, logging and help-content discovery, plus a smoke test that triggers every menu action.
-* The large `main_window.py` was split into smaller modules under `preview/ui/main_window/`. This is an internal change with no behavior difference.
-* Added `pyproject.toml` with project metadata and lint configuration.
-* `SECURITY.md` now lists 1.7.x as supported.
+Welcome to **Preview macOS v1.7.4**! This bug-fix release resolves keyboard undo on Linux, preserves JPEG quality and file size when rotating and saving, fixes multi-image folder tab tracking and inspector filenames, prevents selection handles from being baked into saved images, and restores the sidebar when resizing the window back and forth.
 
 ---
 
-### ⬆️ Upgrading from v1.7.2 or earlier
-The updater fix lives in the new version, so v1.7.2 and earlier cannot use it. Install v1.7.3 once manually:
+### 🛠️ Fixes in v1.7.4
+
+#### ⌨️ Keyboard Shortcuts (Issue #22)
+* **Ctrl+Z Undo on Linux:** Deduplicated window-level toolbar `QShortcut` bindings against menu `QAction` shortcuts (including menu-only actions such as `Ctrl+Shift+I`), resolving the ambiguous shortcut overload that caused Qt to ignore `Ctrl+Z`.
+
+#### 🖼️ Image Saving, Quality & Folder Tabs (Issues #23 & #24)
+* **Preserve JPEG quality and size on rotate + save:** `save_with_annotations()` now encodes JPEGs via Pillow (`quality=95`, `subsampling=0`, `optimize=True`) while preserving source `dpi` and `exif` metadata, instead of re-encoding through `QPixmap.save()` at Qt's default `quality=75`.
+* **Per-image tracking in folder tabs:** Multi-image and folder tabs now track per-page dirty state and source paths (`page_file_path`, `active_file_path`, `save_images_in_place()`), so editing and saving one image updates only that file without mixing up paths.
+* **Inspector filenames & metadata:** Both the Inspector side panel and `Cmd+I` / `Ctrl+I` Inspector dialog now display the active image's filename, file size, and format when browsing a folder of images.
+* **Clean saved annotations:** Selection borders and blue resize handles (`#0a84ff`) are no longer baked into saved images or PDFs when saving while an annotation is selected.
+
+#### 🪟 Responsive Sidebar (Issue #25)
+* **Restore sidebar on resize:** Resizing a window narrower than `820px` and then widening it back to `>= 820px` now smoothly restores an auto-collapsed sidebar (and handles rapid back-and-forth resizing without leaving the sidebar disabled), while keeping a manually hidden sidebar hidden.
+
+---
+
+### ⬆️ Installing / Upgrading
+If you are on v1.7.3, you can update via **Help → Check for Updates**. Or install v1.7.4 manually on Debian/Ubuntu:
 
 ```bash
-sudo apt install ./preview-app_1.7.3_amd64.deb
+sudo apt install ./preview-app_1.7.4_amd64.deb
 ```
 
-Windows users can run the new installer over the existing install. Future updates will install automatically.
+Windows users can run `Preview-Setup-v1.7.4.exe` over the existing install.
 
 ### ✅ Verify your download
 Compare the hash of your downloaded file with `SHA256SUMS.txt` on the release page:
 
 ```bash
-sha256sum preview-app_1.7.3_amd64.deb
+sha256sum preview-app_1.7.4_amd64.deb
 ```
