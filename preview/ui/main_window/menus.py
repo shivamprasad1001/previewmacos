@@ -451,11 +451,13 @@ class MenusMixin:
                   preview_help_act, shortcuts_guide_act]:
             self.addAction(a)
 
-        # Collect already-bound key sequences so QShortcut never creates ambiguous overloads
+        # Collect already-bound key sequences (including menu-only actions) so QShortcut never creates ambiguous overloads
+        all_actions = set(self.actions()) | set(self.findChildren(QAction))
         registered_keys = {
             seq.toString(QKeySequence.SequenceFormat.PortableText)
-            for act in self.actions()
+            for act in all_actions
             for seq in act.shortcuts()
+            if not seq.isEmpty()
         }
 
         # --- Markup toolbar shortcuts ---
