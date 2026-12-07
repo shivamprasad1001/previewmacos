@@ -1386,7 +1386,7 @@ class Document(QObject):
         return ImageQt.fromqpixmap(page_pix)
 
     @staticmethod
-    def _save_pil_image(pil_img, output_path: str, quality: int = 95, dpi=None) -> None:
+    def _save_pil_image(pil_img, output_path: str, quality: int = 95, dpi=None, exif=None) -> None:
         """Saves a PIL image using the destination extension with explicit encoder options."""
         abs_out = os.path.abspath(output_path)
         ext = os.path.splitext(abs_out)[1].lower()
@@ -1400,8 +1400,12 @@ class Document(QObject):
             if img.mode not in ("RGB", "L"):
                 img = img.convert("RGB")
             save_kwargs.update({"quality": quality, "optimize": True})
+            if quality >= 90:
+                save_kwargs["subsampling"] = 0
             if dpi:
                 save_kwargs["dpi"] = dpi
+            if exif:
+                save_kwargs["exif"] = exif
         elif format_name == "WEBP":
             save_kwargs["quality"] = quality
         elif format_name == "PNG" and dpi:
@@ -1446,7 +1450,8 @@ class Document(QObject):
                 return False
             source_img = self._get_pil_for_page(idx)
             dpi = source_img.info.get("dpi") if source_img is not None else None
-            self._save_pil_image(pil_img, output_path, quality=quality, dpi=dpi)
+            exif = source_img.info.get("exif") if source_img is not None else None
+            self._save_pil_image(pil_img, output_path, quality=quality, dpi=dpi, exif=exif)
             self._dirty_pages.discard(idx)
             if idx == self.current_page:
                 try:
@@ -1684,7 +1689,8 @@ class Document(QObject):
                 return False
             source_img = self._get_pil_for_page(idx)
             dpi = source_img.info.get("dpi") if source_img is not None else None
-            self._save_pil_image(pil_img, abs_out, quality=95, dpi=dpi)
+            exif = source_img.info.get("exif") if source_img is not None else None
+            self._save_pil_image(pil_img, abs_out, quality=95, dpi=dpi, exif=exif)
 
             source_path = self.page_file_path(idx)
             if source_path and os.path.abspath(source_path) != abs_out and 0 <= idx < len(self.image_paths):
