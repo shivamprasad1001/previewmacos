@@ -382,6 +382,36 @@ class TestRedesignWorkspaceAndModes(unittest.TestCase):
 
             win.close()
 
+    def test_09_ctrl_z_undo_shortcut_not_ambiguous(self):
+        """Verifies Ctrl+Z is registered only once on the main window so Undo works via keyboard shortcut (#22)."""
+        from PyQt6.QtGui import QShortcut, QKeySequence
+        from PyQt6.QtCore import Qt
+
+        win = MacMainWindow(initial_file=self.pdf_path)
+        win.show()
+        QTest.qWait(50)
+
+        undo_keys = []
+        for act in win.actions():
+            for seq in act.shortcuts():
+                if seq.toString(QKeySequence.SequenceFormat.PortableText) == "Ctrl+Z":
+                    undo_keys.append(act.text())
+        for sc in win.findChildren(QShortcut):
+            if sc.key().toString(QKeySequence.SequenceFormat.PortableText) == "Ctrl+Z":
+                undo_keys.append("QShortcut")
+
+        self.assertEqual(len(undo_keys), 1, f"Expected single Ctrl+Z binding, found: {undo_keys}")
+
+        # Trigger Ctrl+Z via keyboard and verify it invokes undo
+        win.canvas.setFocus()
+        triggered = []
+        win.canvas.status_message.connect(triggered.append)
+        QTest.keyClick(win.canvas, Qt.Key.Key_Z, Qt.KeyboardModifier.ControlModifier)
+        QTest.qWait(50)
+        self.assertIn("Nothing to undo", triggered)
+
+        win.close()
+
 
 if __name__ == "__main__":
     unittest.main()

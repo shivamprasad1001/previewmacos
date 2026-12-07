@@ -451,13 +451,28 @@ class MenusMixin:
                   preview_help_act, shortcuts_guide_act]:
             self.addAction(a)
 
+        # Collect already-bound key sequences (including menu-only actions) so QShortcut never creates ambiguous overloads
+        all_actions = set(self.actions()) | set(self.findChildren(QAction))
+        registered_keys = {
+            seq.toString(QKeySequence.SequenceFormat.PortableText)
+            for act in all_actions
+            for seq in act.shortcuts()
+            if not seq.isEmpty()
+        }
+
         # --- Markup toolbar shortcuts ---
         for key_seq, sig in self.markup_bar.shortcut_specs():
-            QShortcut(key_seq, self, activated=sig.emit)
+            key_str = key_seq.toString(QKeySequence.SequenceFormat.PortableText)
+            if key_str not in registered_keys:
+                registered_keys.add(key_str)
+                QShortcut(key_seq, self, activated=sig.emit)
 
         # --- Organize toolbar shortcuts ---
         for key_seq, sig in self.organize_bar.shortcut_specs():
-            QShortcut(key_seq, self, activated=sig.emit)
+            key_str = key_seq.toString(QKeySequence.SequenceFormat.PortableText)
+            if key_str not in registered_keys:
+                registered_keys.add(key_str)
+                QShortcut(key_seq, self, activated=sig.emit)
 
     def _toggle_menu_bar(self, checked: bool):
         self.top_menubar.setVisible(checked)
