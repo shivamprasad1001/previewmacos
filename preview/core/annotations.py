@@ -32,6 +32,7 @@ class AnnotationType(Enum):
     UNDERLINE = auto()
     STRIKETHROUGH = auto()
     IMAGE_OVERLAY = auto()
+    EDIT_TEXT = auto()
 
 class Handle(Enum):
     NONE = 0
@@ -57,6 +58,7 @@ class AnnotationItem:
         self.points: List[QPointF] = []
         self.stroke_color: QColor = QColor("#ff3b30")  # Default red markup
         self.stroke_width: float = 3.0
+        self.stroke_style: str = "solid"
         self.fill_color: QColor = QColor(Qt.GlobalColor.transparent)
         self.text: str = "Text"
         self.font_size: int = 16
@@ -72,15 +74,26 @@ class AnnotationItem:
         self.magnification: float = 2.0
         self.tail_point: QPointF = QPointF()
 
+    _PEN_STYLES = {
+        "solid": Qt.PenStyle.SolidLine,
+        "dash": Qt.PenStyle.DashLine,
+        "dot": Qt.PenStyle.DotLine,
+        "dashdot": Qt.PenStyle.DashDotLine,
+    }
+
+    def _qt_pen_style(self) -> Qt.PenStyle:
+        return self._PEN_STYLES.get(getattr(self, "stroke_style", "solid"), Qt.PenStyle.SolidLine)
+
     def draw(self, painter: QPainter, zoom: float = 1.0, page_pixmap: Optional[QPixmap] = None, show_selection: bool = True):
         """Draws the annotation item using current zoom transformation."""
         painter.save()
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        pen_style = self._qt_pen_style()
 
         # Scale coordinates to display zoom
         if self.item_type == AnnotationType.PEN:
             if len(self.points) > 1:
-                pen = QPen(self.stroke_color, self.stroke_width * zoom)
+                pen = QPen(self.stroke_color, self.stroke_width * zoom, pen_style)
                 pen.setCapStyle(Qt.PenCapStyle.RoundCap)
                 pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
                 painter.setPen(pen)
@@ -109,7 +122,7 @@ class AnnotationItem:
                 painter.drawPath(path)
 
         elif self.item_type == AnnotationType.RECTANGLE:
-            pen = QPen(self.stroke_color, self.stroke_width * zoom)
+            pen = QPen(self.stroke_color, self.stroke_width * zoom, pen_style)
             painter.setPen(pen)
             painter.setBrush(QBrush(self.fill_color))
             scaled_rect = QRectF(self.rect.left() * zoom, self.rect.top() * zoom,
@@ -117,7 +130,7 @@ class AnnotationItem:
             painter.drawRect(scaled_rect)
 
         elif self.item_type == AnnotationType.ROUNDED_RECT:
-            pen = QPen(self.stroke_color, self.stroke_width * zoom)
+            pen = QPen(self.stroke_color, self.stroke_width * zoom, pen_style)
             painter.setPen(pen)
             painter.setBrush(QBrush(self.fill_color))
             scaled_rect = QRectF(self.rect.left() * zoom, self.rect.top() * zoom,
@@ -125,7 +138,7 @@ class AnnotationItem:
             painter.drawRoundedRect(scaled_rect, 10 * zoom, 10 * zoom)
 
         elif self.item_type == AnnotationType.ELLIPSE:
-            pen = QPen(self.stroke_color, self.stroke_width * zoom)
+            pen = QPen(self.stroke_color, self.stroke_width * zoom, pen_style)
             painter.setPen(pen)
             painter.setBrush(QBrush(self.fill_color))
             scaled_rect = QRectF(self.rect.left() * zoom, self.rect.top() * zoom,
@@ -134,7 +147,7 @@ class AnnotationItem:
 
         elif self.item_type == AnnotationType.LINE:
             if len(self.points) >= 2:
-                pen = QPen(self.stroke_color, self.stroke_width * zoom)
+                pen = QPen(self.stroke_color, self.stroke_width * zoom, pen_style)
                 pen.setCapStyle(Qt.PenCapStyle.RoundCap)
                 painter.setPen(pen)
                 painter.drawLine(self.points[0] * zoom, self.points[1] * zoom)
@@ -143,7 +156,7 @@ class AnnotationItem:
             if len(self.points) >= 2:
                 p1 = self.points[0] * zoom
                 p2 = self.points[1] * zoom
-                pen = QPen(self.stroke_color, self.stroke_width * zoom)
+                pen = QPen(self.stroke_color, self.stroke_width * zoom, pen_style)
                 pen.setCapStyle(Qt.PenCapStyle.RoundCap)
                 painter.setPen(pen)
                 painter.drawLine(p1, p2)
@@ -331,7 +344,7 @@ class AnnotationItem:
 
             fill_c = self.fill_color if (self.fill_color.isValid() and self.fill_color.alpha() > 0) else QColor(255, 255, 255, 240)
             painter.setBrush(QBrush(fill_c))
-            pen = QPen(self.stroke_color, self.stroke_width * zoom)
+            pen = QPen(self.stroke_color, self.stroke_width * zoom, pen_style)
             painter.setPen(pen)
             painter.drawPath(combined_path)
 

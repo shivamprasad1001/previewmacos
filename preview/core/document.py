@@ -192,6 +192,8 @@ class Document(QObject):
         self.max_cached_pages: int = 50
         self._thumbnail_cache: LRUCache = LRUCache(maxsize=150)
         self._rendered_cache: LRUCache = LRUCache(maxsize=self.max_cached_pages)
+        self._pdf_spans_cache: Dict[int, List[Dict[str, Any]]] = {}
+        self._page_words_cache: Dict[int, List[Tuple[QRectF, str]]] = {}
         self._prefetch_worker: Optional[PagePrefetchWorker] = None
 
         if initial_target:
@@ -278,6 +280,8 @@ class Document(QObject):
         self._thumbnail_cache.clear()
         self._rendered_cache.clear()
         self._image_cache.clear()
+        self._pdf_spans_cache.clear()
+        self._page_words_cache.clear()
         self.is_dirty = False
         self.current_page = 0
         if self._pdf_doc:
@@ -645,18 +649,187 @@ class Document(QObject):
 
     def get_page_words(self, page_idx: int) -> List[Tuple[QRectF, str]]:
         """Returns individual word bounding boxes and strings for interactive text selection."""
-        words: List[Tuple[QRectF, str]] = []
         if not self.is_pdf or not self._pdf_doc or not (0 <= page_idx < self.page_count):
-            return words
+            return []
+        if page_idx in self._page_words_cache:
+            return self._page_words_cache[page_idx]
+        words: List[Tuple[QRectF, str]] = []
         try:
             page = self._pdf_doc[page_idx]
             raw_words = page.get_text("words")
             for w in raw_words:
                 rect = QRectF(w[0], w[1], w[2] - w[0], w[3] - w[1])
                 words.append((rect, w[4]))
+            self._page_words_cache[page_idx] = words
         except Exception:
             logging.getLogger(__name__).exception("Failed to extract words from page %s", page_idx)
         return words
+
+    @staticmethod
+    def _map_pdf_font(font_name: str, is_bold: bool, is_italic: bool) -> str:
+        """Maps a PDF font name and style flags to a PyMuPDF Base14 font identifier."""
+        low = (font_name or "").lower()
+        if any(k in low for k in ("times", "serif", "georgia", "garamond", "cambria", "palatino")):
+            if is_bold and is_italic:
+                return "tibi"
+            if is_bold:
+                return "tibo"
+            if is_italic:
+                return "tiit"
+            return "tiro"
+        if any(k in low for k in ("cour", "mono", "consola", "menlo", "fira")):
+            if is_bold and is_italic:
+                return "cobi"
+            if is_bold:
+                return "cobo"
+            if is_italic:
+                return "coit"
+            return "cour"
+        if is_bold and is_italic:
+            return "hebi"
+        if is_bold:
+            return "hebo"
+        if is_italic:
+            return "heit"
+        return "helv"
+
+    @staticmethod
+    def _sample_pdf_bg_color(page: "pymupdf.Page", rect: "pymupdf.Rect") -> Tuple[int, int, int]:
+        """Samples the background color along the outer border of a PDF text rect."""
+        try:
+            clip = pymupdf.Rect(rect.x0 - 2, rect.y0 - 2, rect.x1 + 2, rect.y1 + 2) & page.rect
+            if clip.is_empty or clip.width < 1 or clip.height < 1:
+                return (255, 255, 255)
+            pix = page.get_pixmap(clip=clip, matrix=pymupdf.Matrix(1, 1), alpha=False)
+            w, h, n = pix.width, pix.height, pix.n
+            samples = pix.samples
+            border_pixels = []
+            for x in range(w):
+                for y in (0, h - 1):
+                    idx = (y * w + x) * n
+                    border_pixels.append((samples[idx], samples[idx + 1], samples[idx + 2]))
+            for y in range(h):
+                for x in (0, w - 1):
+                    idx = (y * w + x) * n
+                    border_pixels.append((samples[idx], samples[idx + 1], samples[idx + 2]))
+            if not border_pixels:
+                return (255, 255, 255)
+            from collections import Counter
+            return Counter(border_pixels).most_common(1)[0][0]
+        except Exception:
+            return (255, 255, 255)
+
+    def get_pdf_text_spans(self, page_idx: int) -> List[Dict[str, Any]]:
+        """Extracts editable PDF text spans with bounding boxes, fonts, and colors."""
+        if not self.is_pdf or not self._pdf_doc or not (0 <= page_idx < self.page_count):
+            return []
+        if page_idx in self._pdf_spans_cache:
+            return self._pdf_spans_cache[page_idx]
+        spans: List[Dict[str, Any]] = []
+        try:
+            page = self._pdf_doc[page_idx]
+            text_dict = page.get_text("dict")
+            for block in text_dict.get("blocks", []):
+                if block.get("type", 0) != 0:
+                    continue
+                for line in block.get("lines", []):
+                    for span in line.get("spans", []):
+                        txt = span.get("text", "")
+                        if not txt or not txt.strip():
+                            continue
+                        bbox = tuple(float(v) for v in span["bbox"])
+                        origin = tuple(float(v) for v in span.get("origin", (bbox[0], bbox[3])))
+                        flags = int(span.get("flags", 0))
+                        font_name = str(span.get("font", "Helvetica"))
+                        low_font = font_name.lower()
+                        is_bold = bool(flags & 16) or any(k in low_font for k in ("bold", "black", "heavy", "demi"))
+                        is_italic = bool(flags & 2) or any(k in low_font for k in ("italic", "oblique"))
+                        c = int(span.get("color", 0))
+                        color = ((c >> 16) & 0xFF, (c >> 8) & 0xFF, c & 0xFF)
+                        spans.append({
+                            "text": txt,
+                            "bbox": bbox,
+                            "origin": origin,
+                            "font": font_name,
+                            "size": float(span.get("size", 12.0)),
+                            "flags": flags,
+                            "is_bold": is_bold,
+                            "is_italic": is_italic,
+                            "color": color,
+                        })
+            self._pdf_spans_cache[page_idx] = spans
+        except Exception:
+            logging.getLogger(__name__).exception("Failed to extract text spans from page %s", page_idx)
+        return spans
+
+    def get_pdf_text_span_at(self, page_idx: int, doc_pt: QPointF, include_bg: bool = True) -> Optional[Dict[str, Any]]:
+        """Returns the PDF text span under doc_pt, optionally sampling its background color."""
+        px, py = float(doc_pt.x()), float(doc_pt.y())
+        for span in self.get_pdf_text_spans(page_idx):
+            x0, y0, x1, y1 = span["bbox"]
+            if (x0 - 2.0) <= px <= (x1 + 2.0) and (y0 - 2.0) <= py <= (y1 + 2.0):
+                result = dict(span)
+                if include_bg and self._pdf_doc:
+                    result["bg_color"] = self._sample_pdf_bg_color(self._pdf_doc[page_idx], pymupdf.Rect(x0, y0, x1, y1))
+                return result
+        return None
+
+    def edit_pdf_text(
+        self,
+        page_idx: int,
+        bbox: Tuple[float, float, float, float],
+        origin: Tuple[float, float],
+        new_text: str,
+        font_name: str,
+        font_size: float,
+        text_color: Tuple[int, int, int],
+        bg_color: Tuple[int, int, int] = (255, 255, 255),
+        is_bold: bool = False,
+        is_italic: bool = False,
+    ) -> Optional[Tuple[bytes, bytes]]:
+        """Replaces PDF text at bbox/origin while preserving style and colors; returns (before_bytes, after_bytes)."""
+        if not self.is_pdf or not self._pdf_doc or not (0 <= page_idx < self.page_count):
+            return None
+        before_bytes = self._pdf_doc.tobytes()
+        page = self._pdf_doc[page_idx]
+        fill_rgb = (bg_color[0] / 255.0, bg_color[1] / 255.0, bg_color[2] / 255.0)
+        page.add_redact_annot(pymupdf.Rect(bbox), fill=fill_rgb)
+        page.apply_redactions(images=pymupdf.PDF_REDACT_IMAGE_NONE)
+
+        if new_text:
+            mapped_font = self._map_pdf_font(font_name, is_bold, is_italic)
+            txt_rgb = (text_color[0] / 255.0, text_color[1] / 255.0, text_color[2] / 255.0)
+            page.insert_text(
+                pymupdf.Point(origin[0], origin[1]),
+                new_text,
+                fontname=mapped_font,
+                fontsize=max(1.0, float(font_size)),
+                color=txt_rgb,
+            )
+
+        after_bytes = self._pdf_doc.tobytes()
+        self._invalidate_thumbnail(page_idx)
+        self._rendered_cache.remove_page(page_idx)
+        self._pdf_spans_cache.pop(page_idx, None)
+        self._page_words_cache.pop(page_idx, None)
+        self.is_dirty = True
+        self.page_changed.emit(page_idx)
+        return (before_bytes, after_bytes)
+
+    def restore_pdf_bytes(self, pdf_bytes: bytes, page_idx: int) -> None:
+        """Restores PDF document state from serialized bytes (for undo/redo)."""
+        if not self.is_pdf:
+            return
+        if self._pdf_doc:
+            self._pdf_doc.close()
+        self._pdf_doc = pymupdf.open("pdf", pdf_bytes)
+        self.page_count = len(self._pdf_doc)
+        self._thumbnail_cache.clear()
+        self._rendered_cache.clear()
+        self._pdf_spans_cache.clear()
+        self._page_words_cache.clear()
+        self.is_dirty = True
+        self.page_changed.emit(page_idx)
 
     def get_form_fields(self, page_idx: int) -> List[Dict[str, Any]]:
         """Returns interactive form fields (widgets) on the specified page."""
@@ -740,6 +913,8 @@ class Document(QObject):
         self._thumbnail_cache.clear()
         self._rendered_cache.clear()
         self._image_cache.clear()
+        self._pdf_spans_cache.clear()
+        self._page_words_cache.clear()
         self._remap_dirty_pages_delete(page_idx)
         self.is_dirty = True
 
@@ -799,6 +974,8 @@ class Document(QObject):
         self._thumbnail_cache.clear()
         self._rendered_cache.clear()
         self._image_cache.clear()
+        self._pdf_spans_cache.clear()
+        self._page_words_cache.clear()
         self._remap_dirty_pages_duplicate(page_idx)
         if not baked_duplicate and page_idx in self._dirty_pages:
             self._dirty_pages.add(page_idx + 1)
@@ -846,6 +1023,8 @@ class Document(QObject):
         self._thumbnail_cache.clear()
         self._rendered_cache.clear()
         self._image_cache.clear()
+        self._pdf_spans_cache.clear()
+        self._page_words_cache.clear()
         self._remap_dirty_pages_insert(insert_at)
         self.is_dirty = True
 
@@ -1059,6 +1238,8 @@ class Document(QObject):
         self._thumbnail_cache.clear()
         self._rendered_cache.clear()
         self._image_cache.clear()
+        self._pdf_spans_cache.clear()
+        self._page_words_cache.clear()
         self.rotations.clear()
         self._remap_dirty_pages_move(from_idx, to_idx)
         self.is_dirty = True
