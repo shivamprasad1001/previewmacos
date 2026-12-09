@@ -149,14 +149,15 @@ class MarkupToolbar(QWidget):
 
         # --- Group 2: Text Markup & Notes ---
         self.text_btn = self._make_tool_button("text", "Text Box (T)", AnnotationType.TEXT)
+        self.edit_pdf_text_btn = self._make_tool_button("text_select", "Edit PDF Text (E)", AnnotationType.EDIT_TEXT)
         self.highlighter_btn = self._make_tool_button("chisel_highlighter", "Highlighter (Shift+H)", AnnotationType.HIGHLIGHTER)
         self.underline_tool_btn = self._make_tool_button("underline", "Underline Text Markup (U)", AnnotationType.UNDERLINE)
         self.strikethrough_tool_btn = self._make_tool_button("strikethrough", "Strikethrough (S)", AnnotationType.STRIKETHROUGH)
         self.strikethrough_btn = self.strikethrough_tool_btn
         self.note_btn = self._make_tool_button("note", "Sticky Note (N)", AnnotationType.NOTE)
         self.strip_layout.addWidget(self._make_group([
-            self.text_btn, self.highlighter_btn, self.underline_tool_btn,
-            self.strikethrough_tool_btn, self.note_btn,
+            self.text_btn, self.edit_pdf_text_btn, self.highlighter_btn,
+            self.underline_tool_btn, self.strikethrough_tool_btn, self.note_btn,
         ]))
         self.strip_layout.addWidget(self._make_divider())
 
@@ -181,7 +182,7 @@ class MarkupToolbar(QWidget):
 
         # --- Group 5: Privacy / Signature / Overlay ---
         self.redact_btn = self._make_tool_button("redact", "Redact / Blackout (Shift+R)", AnnotationType.REDACT)
-        self.sign_btn = self._make_icon_action("rubber_stamp", "Sign Document (K)", self.signature_requested)
+        self.sign_btn = self._make_icon_action("signature", "Sign Document (K)", self.signature_requested)
         self.stamp_btn = self.sign_btn
         self.image_overlay_btn = self._make_icon_action(
             "image_overlay", "Add Image Overlay (Ctrl+Shift+I)", self.image_overlay_requested,
@@ -286,6 +287,7 @@ class MarkupToolbar(QWidget):
 
         self.width_btn = QToolButton()
         self.width_btn.setFixedSize(36, 24)
+        self.width_btn.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         self.width_btn.setToolTip(
             f"Line Style: Solid · Thickness {int(self.stroke_width)} px"
         )
@@ -707,9 +709,10 @@ class MarkupToolbar(QWidget):
         self.underline_tool_btn.setIcon(ic("underline"))
         self.strikethrough_tool_btn.setIcon(ic("strikethrough"))
         self.text_btn.setIcon(ic("text"))
+        self.edit_pdf_text_btn.setIcon(ic("text_select"))
         self.note_btn.setIcon(ic("note"))
         self.redact_btn.setIcon(ic("redact"))
-        self.sign_btn.setIcon(ic("rubber_stamp"))
+        self.sign_btn.setIcon(ic("signature"))
         self.image_overlay_btn.setIcon(ic("image_overlay"))
         self.crop_btn.setIcon(ic("crop_shears"))
         self.rotate_btn.setIcon(ic("rotate_left"))

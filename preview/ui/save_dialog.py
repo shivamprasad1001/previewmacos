@@ -4,7 +4,7 @@ macOS-styled Save Confirmation Dialog (Sheet Alert) for unsaved document edits.
 
 from typing import Optional
 from PyQt6.QtWidgets import (
-    QDialog, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QWidget, QGraphicsDropShadowEffect
+    QDialog, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QWidget, QGraphicsDropShadowEffect, QSizePolicy
 )
 from PyQt6.QtGui import QColor, QFont, QPainter, QBrush, QPen, QPixmap
 from PyQt6.QtCore import Qt
@@ -88,12 +88,17 @@ class MacSaveConfirmationDialog(QDialog):
         text_layout = QVBoxLayout()
         text_layout.setSpacing(6)
 
-        # Primary headline
+        # Primary headline (elide very long unbroken filenames so layout stays responsive)
+        display_name = self.file_name
+        if len(display_name) > 48:
+            display_name = f"{display_name[:24]}…{display_name[-18:]}"
         self.title_label = QLabel(
-            f"Do you want to save the changes made to the document “{self.file_name}”?"
+            f"Do you want to save the changes made to the document “{display_name}”?"
         )
+        self.title_label.setToolTip(self.file_name)
         self.title_label.setObjectName("alertTitle")
         self.title_label.setWordWrap(True)
+        self.title_label.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.MinimumExpanding)
         self.title_label.setFont(QFont("Inter", 12, QFont.Weight.Bold))
         text_layout.addWidget(self.title_label)
 
@@ -101,6 +106,7 @@ class MacSaveConfirmationDialog(QDialog):
         self.body_label = QLabel("Your changes will be lost if you don’t save them.")
         self.body_label.setObjectName("alertBody")
         self.body_label.setWordWrap(True)
+        self.body_label.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.MinimumExpanding)
         self.body_label.setFont(QFont("Inter", 10))
         text_layout.addWidget(self.body_label)
 
@@ -149,7 +155,33 @@ class MacSaveConfirmationDialog(QDialog):
         shadow.setOffset(0, 10)
         self.card.setGraphicsEffect(shadow)
 
-        self.setFixedWidth(480)
+        self.setMinimumWidth(340)
+        self.setMaximumWidth(500)
+        self._sync_responsive_size()
+
+    def _sync_responsive_size(self):
+        parent = self.parentWidget()
+        target_w = 480
+        if parent is not None and parent.width() > 0:
+            target_w = min(480, max(340, parent.width() - 32))
+        self.setFixedWidth(target_w)
+        label_w = max(180, target_w - 32 - 48 - 54 - 16)
+        self.title_label.setMinimumHeight(max(20, self.title_label.heightForWidth(label_w)))
+        self.body_label.setMinimumHeight(max(16, self.body_label.heightForWidth(label_w)))
+        if self.layout() is not None:
+            self.layout().activate()
+        self.adjustSize()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self._sync_responsive_size()
+        parent = self.parentWidget()
+        if parent is not None:
+            pg = parent.frameGeometry()
+            self.move(
+                pg.center().x() - self.width() // 2,
+                pg.center().y() - self.height() // 2,
+            )
 
     def _apply_styling(self):
         is_dark = (self.theme == MacTheme.DARK)

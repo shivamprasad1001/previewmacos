@@ -166,6 +166,7 @@ class CanvasView(QWidget):
 
         self._active_annotation: Optional[AnnotationItem] = None
         self._selected_annotation: Optional[AnnotationItem] = None
+        self._hovered_pdf_span: Optional[dict] = None
         self._is_dragging_item: bool = False
         self._drag_start_doc_pt: QPointF = QPointF()
         self._item_dragged_total_dx: float = 0.0
@@ -271,6 +272,7 @@ class CanvasView(QWidget):
         if self.document and 0 <= page_idx < self.document.page_count:
             self.current_page = page_idx
             self.crop_box = None
+            self._hovered_pdf_span = None
             self.crop_available.emit(False)
             if self._auto_fit:
                 self.zoom_to_fit()
@@ -507,8 +509,52 @@ class CanvasView(QWidget):
         if tool not in (AnnotationType.CROP_BOX, AnnotationType.CROP_OVAL, AnnotationType.CROP_LASSO) and self.crop_box:
             self.crop_box = None
             self.crop_available.emit(False)
+        if tool != AnnotationType.EDIT_TEXT:
+            self._hovered_pdf_span = None
         self._update_cursor()
         self.update()
+
+    def _handle_edit_pdf_text_click(self, doc_pt: QPointF):
+        """Edits existing PDF text under doc_pt while preserving its original style and colors by default."""
+        if not self.document or not self.document.is_pdf:
+            self.status_message.emit("Edit PDF Text is only available for PDF documents.")
+            return
+        span = self.document.get_pdf_text_span_at(self.current_page, doc_pt, include_bg=True)
+        if not span:
+            self.status_message.emit("Click directly on existing PDF text to edit it.")
+            return
+
+        from preview.ui.pdf_text_edit_dialog import PdfTextEditDialog
+        dlg = PdfTextEditDialog(span, self)
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return
+
+        res = dlg.get_result()
+        page_idx = self.current_page
+        snapshots = self.document.edit_pdf_text(
+            page_idx=page_idx,
+            bbox=span["bbox"],
+            origin=span["origin"],
+            new_text=res["text"],
+            font_name=span["font"],
+            font_size=res["font_size"],
+            text_color=res["text_color"],
+            bg_color=res["bg_color"],
+            is_bold=res["is_bold"],
+            is_italic=res["is_italic"],
+        )
+        if snapshots:
+            before_bytes, after_bytes = snapshots
+            cmd = ActionCommand(
+                "Edit PDF Text",
+                lambda: self.document.restore_pdf_bytes(before_bytes, page_idx),
+                lambda: self.document.restore_pdf_bytes(after_bytes, page_idx),
+            )
+            self.history.push(cmd)
+            self._hovered_pdf_span = None
+            self.document_modified.emit(True)
+            self.update()
+            self.status_message.emit("PDF text updated.")
 
     def _update_cursor(self):
         if self._space_held or self._is_panning:
@@ -834,6 +880,11 @@ class CanvasView(QWidget):
                 self.update()
                 return
 
+            # 3b. Handle Edit PDF Text tool (edit existing PDF content with original style/colors)
+            if self.active_tool == AnnotationType.EDIT_TEXT:
+                self._handle_edit_pdf_text_click(doc_pt)
+                return
+
             # 4. Handle Text tool
             if self.active_tool == AnnotationType.TEXT:
                 text, ok = QInputDialog.getText(self, "Add Text", "Enter annotation text:", text="Text")
@@ -1032,6 +1083,15 @@ class CanvasView(QWidget):
             self._text_sel_rects = [w[0] for w in matched]
             self._selected_text = " ".join(w[1] for w in matched)
             self.update()
+            return
+
+        # 1b. Hover highlight for Edit PDF Text tool
+        if self.active_tool == AnnotationType.EDIT_TEXT and self.document and self.document.is_pdf:
+            hovered = self.document.get_pdf_text_span_at(self.current_page, doc_pt, include_bg=False)
+            if hovered != self._hovered_pdf_span:
+                self._hovered_pdf_span = hovered
+                self.setCursor(Qt.CursorShape.IBeamCursor if hovered else Qt.CursorShape.ArrowCursor)
+                self.update()
             return
 
         # 2. Update Crop Selection (clamped to page bounds)
@@ -1938,6 +1998,16 @@ class CanvasView(QWidget):
             for r in self._text_sel_rects:
                 scaled_r = QRectF(r.left() * self.zoom, r.top() * self.zoom, r.width() * self.zoom, r.height() * self.zoom)
                 painter.drawRect(scaled_r)
+            painter.restore()
+
+        # 5b. Draw Hover Highlight for Edit PDF Text Tool
+        if self.active_tool == AnnotationType.EDIT_TEXT and self._hovered_pdf_span:
+            x0, y0, x1, y1 = self._hovered_pdf_span["bbox"]
+            painter.save()
+            painter.translate(page_rect.topLeft())
+            painter.setBrush(QBrush(QColor(10, 132, 255, 25)))
+            painter.setPen(QPen(QColor("#0a84ff"), 1.2, Qt.PenStyle.DashLine))
+            painter.drawRect(QRectF(x0 * self.zoom, y0 * self.zoom, (x1 - x0) * self.zoom, (y1 - y0) * self.zoom))
             painter.restore()
 
         # 6. Render Second Page in Two-Up View Mode
